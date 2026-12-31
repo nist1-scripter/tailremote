@@ -6,6 +6,11 @@
 
 # TailRemote
 
+> **Windows viewer fork** · [Build and run the native Windows x64 viewer](windows/viewer/README.md).
+> This branch adds a Win32 client, optional relative mouse input on Windows hosts and an opt-in game mode in the desktop web viewer.
+> Press **F8** in the native client to capture the mouse, **Esc** to release it and **F11** for fullscreen.
+> The upstream download links below point to the original project. Build both sides from this fork for game mode.
+
 **The fastest remote desktop. 0.5 MB native host (macOS · Windows · Linux) over Tailscale & LAN.**
 
 **[Native Apps: iPad, Android, Desktop & Steam Deck (via Steam) · Join TestFlight →](https://tailremote.com/apps)**

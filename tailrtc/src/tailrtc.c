@@ -248,6 +248,7 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     }
 
     int dual_stack = 0;
+#ifndef TAILRTC_TEST_LOOPBACK_ONLY
     rtc->sock = socket(AF_INET6, SOCK_DGRAM, 0);
     if (tailrtc_sock_is_valid(rtc->sock)) {
         int v6only = 0;
@@ -270,6 +271,7 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
             rtc->sock = TAILRTC_INVALID_SOCK;
         }
     }
+#endif
     if (!dual_stack) {
         rtc->sock = socket(AF_INET, SOCK_DGRAM, 0);
         if (!tailrtc_sock_is_valid(rtc->sock)) {
@@ -279,7 +281,11 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
         struct sockaddr_in bind4;
         memset(&bind4, 0, sizeof(bind4));
         bind4.sin_family = AF_INET;
+#ifdef TAILRTC_TEST_LOOPBACK_ONLY
+        bind4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+#else
         bind4.sin_addr.s_addr = htonl(INADDR_ANY);
+#endif
         bind4.sin_port = 0;
         if (bind(rtc->sock, (struct sockaddr *)&bind4, sizeof(bind4)) != 0) {
             tailrtc_destroy(rtc);
