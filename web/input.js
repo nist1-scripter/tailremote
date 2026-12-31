@@ -9,7 +9,83 @@ export { canSwapCtrlCmd };
 const buttonBits = [1, 4, 2, 8, 16];
 const clamp = (n) => Math.max(0, Math.min(1, n));
 
-export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, cancelPending, mode, getHost, getSwapCtrlCmd, onBeforePaste, onRemoteClipboardAction, pasteTimeoutMs = 10000 }) {
+function installGameCapture({ stage, button, available, send, releaseAll, notify, onRelease }) {
+  let request = null;
+  let active = false;
+  const locked = () => document.pointerLockElement === stage;
+  function stop(emitWire) {
+    request = null;
+    const wasActive = active;
+    active = false;
+    button.setAttribute('aria-pressed', 'false');
+    if (locked()) document.exitPointerLock();
+    if (wasActive) onRelease?.();
+    if (wasActive && emitWire) send({ type: 'gameMode', enabled: false });
+  }
+  function failed() {
+    if (!request) return;
+    request = null;
+    notify(false);
+  }
+  button.addEventListener('click', async () => {
+    if (active || request) return releaseAll();
+    if (!available()) return notify(false);
+    stage.focus({ preventScroll: true });
+    releaseAll();
+    const token = {};
+    request = token;
+    try {
+      try {
+        const result = stage.requestPointerLock({ unadjustedMovement: true });
+        token.promise = Boolean(result);
+        await result;
+      } catch (error) {
+        if (token !== request || error.name !== 'NotSupportedError') throw error;
+        await stage.requestPointerLock();
+      }
+    } catch {
+      if (token === request) failed();
+    }
+  });
+  document.addEventListener('pointerlockerror', () => {
+    if (!request?.promise) failed();
+  });
+  document.addEventListener('pointerlockchange', () => {
+    if (!locked()) {
+      if (active) releaseAll();
+      return;
+    }
+    if (active) return;
+    if (!request || !available() || document.hidden || !document.hasFocus() ||
+        !send({ type: 'gameMode', enabled: true })) {
+      document.exitPointerLock();
+      failed();
+      return;
+    }
+    request = null;
+    active = true;
+    button.setAttribute('aria-pressed', 'true');
+    notify(true);
+  });
+  return {
+    stop,
+    capturing: () => active || locked() || Boolean(request),
+    active: () => active && locked(),
+    mouse(event) {
+      if (!active && !locked()) return Boolean(request);
+      if (!active || !locked()) return true;
+      if (event.type === 'mousemove') {
+        if (event.movementX || event.movementY) send({ type: 'gameMove', dx: event.movementX, dy: event.movementY });
+      } else {
+        event.preventDefault();
+        if (buttonBits[event.button]) send({ type: 'gameButton', button: event.button, down: event.type === 'mousedown' });
+      }
+      return true;
+    },
+  };
+}
+
+export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, cancelPending, mode, getHost, getSwapCtrlCmd, onBeforePaste, onRemoteClipboardAction, pasteTimeoutMs = 10000, gameCapture }) {
   const rawTransmit = send;
   let wireButtons = 0;
   let flushPendingTapRef = null;
@@ -370,7 +446,9 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     }
   }
 
+  const game = gameCapture && installGameCapture({ ...gameCapture, stage, send: rawTransmit, releaseAll });
   stage.addEventListener('mousedown', (event) => {
+    if (game?.mouse(event)) return;
     reconcileButtons(event);
     if (event.button === 3 || event.button === 4) event.preventDefault();
     const p = pointAt(event.clientX, event.clientY);
@@ -381,6 +459,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     pointer('down', event.button, modifiers(event), event.detail);
   });
   window.addEventListener('mousemove', (event) => {
+    if (game?.mouse(event)) return;
     updateHudAvoidance(event.clientX, event.clientY);
     reconcileButtons(event);
     if (!state.buttons && !stage.contains(event.target)) return;
@@ -391,6 +470,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   });
   document.addEventListener('mouseleave', () => clearHudAvoidance());
   window.addEventListener('mouseup', (event) => {
+    if (game?.mouse(event)) return;
     const bit = buttonBits[event.button];
     if (!bit || !(state.buttons & bit)) {
       if ((event.button === 3 || event.button === 4) && (event.target === stage || stage.contains(event.target))) {
@@ -444,11 +524,18 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     'wheel',
     (event) => {
       if (event.defaultPrevented) return;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientHeight : 1;
+      if (game?.capturing()) {
+        event.preventDefault();
+        if (game.active()) {
+          rawTransmit({ type: 'wheel', dx: event.deltaX * unit, dy: event.deltaY * unit, modifiers: modifiers(event) });
+        }
+        return;
+      }
       if (event.ctrlKey) event.preventDefault();
       const p = pointAt(event.clientX, event.clientY);
       if (!p) return;
       event.preventDefault();
-      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientHeight : 1;
       const isPinchWheel =
         event.ctrlKey &&
         !event.deltaMode &&
@@ -475,6 +562,10 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   );
 
   function hardwareKey(event) {
+    if (game?.capturing() && event.key === 'Escape') {
+      releaseAll();
+      return;
+    }
     const down = event.type === 'keydown';
     const code = keyResolver.resolveEvent(event, (prev) => {
       if (held.delete(prev)) {
@@ -636,6 +727,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   flushPendingTapRef = flushPendingTap;
 
   function releaseAll(emitWire = true) {
+    game?.stop(emitWire);
     cancelPending?.();
     rawTransmit.cancelPending?.();
     cancelSoftKeyboard();

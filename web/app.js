@@ -142,6 +142,7 @@ function startViewer() {
   };
 
   function refreshBadges() {
+    $('gameMouse').hidden = !supportsGameMouse();
     if (!display || !prefs) return;
     const isWin = host?.platform === 'windows';
     const target = viewerMatchTarget(host?.platform, { virtual: isWin && Boolean(display.isVirtual) });
@@ -594,7 +595,21 @@ function startViewer() {
     getHostName: () => host?.name || 'host',
     restoreStageFocus,
   });
+  function supportsGameMouse() {
+    return !touchViewer && host?.gameInput === 1 && typeof stage.requestPointerLock === 'function';
+  }
   input = installInput({
+    gameCapture: !touchViewer && {
+      button: $('gameMouse'),
+      available: () => supportsGameMouse() && getCurrent()?.isInputHealthy() && getCurrent().pc.connectionState === 'connected',
+      notify: (active) => {
+        if (active) collapse();
+        if (!transfer.hasActionToast()) transfer.showToast(t(active ? 'toolbar.gameActive' : 'toolbar.gameFailed'), 3200);
+      },
+      onRelease: () => {
+        if (!transfer.hasActionToast() && $('transferToastText').textContent === t('toolbar.gameActive')) transfer.hideToast();
+      },
+    },
     zoom,
     touchViewer,
     stage,

@@ -6,6 +6,9 @@ const BIN_KEY_DOWN = 0x05;
 const BIN_KEY_UP = 0x06;
 const BIN_TEXT = 0x07;
 const BIN_MAGNIFY = 0x08;
+const BIN_GAME_MODE = 0x0a;
+const BIN_GAME_MOVE = 0x0b;
+const BIN_GAME_BUTTON = 0x0c;
 
 const BIN_CURSOR_EMBEDDED = 0x10;
 const BIN_CURSOR_SHAPE = 0x11;
@@ -136,8 +139,6 @@ export function inputSender(channel, mouseChannel) {
   let pointerSeq = 0;
   let lastMoveTime = -Infinity;
   let lastDragMoveTime = -Infinity;
-  let lastDragArrivalTime = -Infinity;
-  let dragArrivalEmaMs = 12.0;
   let lastSendStart = 0;
   let lastRelSendStart = 0;
   let drainEmaMs = 0;
@@ -158,7 +159,6 @@ export function inputSender(channel, mouseChannel) {
   let settleSchedule = null;
   const MOVE_BASE_INTERVAL_MS = 1.95;
   const MOVE_MAX_INTERVAL_MS = 8.0;
-  const DRAG_STORM_INTERVAL_MS = 14.0;
   const DRAG_MAX_INTERVAL_MS = 32.0;
   const JUMP_BYPASS_U16 = 1000;
   const SETTLE_JUMP_IDLE_MS = 35;
@@ -347,11 +347,7 @@ export function inputSender(channel, mouseChannel) {
   function moveIntervalMs(isReliable) {
     if (isReliable) {
       const drain = Math.max(drainEmaMs, relDrainEmaMs);
-      const bp = drain <= 0.6 ? MOVE_BASE_INTERVAL_MS : Math.min(DRAG_MAX_INTERVAL_MS, Math.max(MOVE_BASE_INTERVAL_MS, drain * 5.0));
-      if (dragArrivalEmaMs >= 5.5) return bp;
-      const stormT = Math.min(1, (5.5 - dragArrivalEmaMs) / 1.5);
-      const storm = MOVE_BASE_INTERVAL_MS + stormT * (DRAG_STORM_INTERVAL_MS - MOVE_BASE_INTERVAL_MS);
-      return Math.max(bp, storm);
+      return drain <= 0.6 ? MOVE_BASE_INTERVAL_MS : Math.min(DRAG_MAX_INTERVAL_MS, Math.max(MOVE_BASE_INTERVAL_MS, drain * 5.0));
     }
     if (drainEmaMs <= 0.6) return MOVE_BASE_INTERVAL_MS;
     return Math.min(MOVE_MAX_INTERVAL_MS, Math.max(MOVE_BASE_INTERVAL_MS, drainEmaMs * 2.2));
@@ -480,7 +476,47 @@ export function inputSender(channel, mouseChannel) {
       sendMoveRaw(channel, lastHoverEvent);
     }
   }
+  let gameEpoch = 0;
+  let game = null;
+  const motion = new DataView(new ArrayBuffer(17));
+  function sendGameSample(target, button) {
+    const view = button ? new DataView(new ArrayBuffer(19)) : motion;
+    view.setUint8(0, button ? BIN_GAME_BUTTON : BIN_GAME_MOVE);
+    view.setUint32(1, gameEpoch, true);
+    view.setUint32(5, ++game.seq, true);
+    view.setInt32(9, game.x, true);
+    view.setInt32(13, game.y, true);
+    if (button) {
+      view.setUint8(17, button.button);
+      view.setUint8(18, Number(button.down));
+    }
+    target.send(view.buffer);
+    if (target === channel) {
+      clearTimeout(game.timer);
+      game.dirty = false;
+    }
+  }
+  function settleGame() {
+    if (game?.dirty && channel.readyState === 'open') sendGameSample(channel);
+  }
+  function gameMode(enabled) {
+    if (enabled === Boolean(game)) return false;
+    if (!enabled) settleGame();
+    cancelPending();
+    unreliableSinceBarrier = false;
+    lastHoverEvent = null;
+    lastSentX = lastSentY = -1;
+    if (enabled) gameEpoch = ((gameEpoch + 1) >>> 0) || 1;
+    const view = new DataView(new ArrayBuffer(6));
+    view.setUint8(0, BIN_GAME_MODE);
+    view.setUint8(1, Number(enabled));
+    view.setUint32(2, gameEpoch, true);
+    channel.send(view.buffer);
+    game = enabled ? { x: 0, y: 0, seq: 0, timer: 0, dirty: false } : null;
+    return true;
+  }
   function cancelPending() {
+    if (game) clearTimeout(game.timer);
     clearMovePending();
     pendingWheel = null;
     if (wheelPaceTimer) {
@@ -491,19 +527,34 @@ export function inputSender(channel, mouseChannel) {
   }
   const sender = (event) => {
     if (channel.readyState === 'open') activeSender = sender;
+    if (event.type === 'gameMode') return channel.readyState === 'open' && gameMode(event.enabled);
+    if (game) {
+      if (channel.readyState !== 'open' || event.type === 'pointer' || event.type === 'magnify') return false;
+      if (event.type === 'gameMove') {
+        flushWheel(true);
+        // Cumulative totals survive skipped or reordered packets. Repair the tail after idle.
+        game.x = (game.x + event.dx) | 0;
+        game.y = (game.y + event.dy) | 0;
+        game.dirty = true;
+        clearTimeout(game.timer);
+        game.timer = setTimeout(settleGame, 32);
+        const target = mouseChannel?.readyState === 'open' ? mouseChannel : channel;
+        if (!target.bufferedAmount) sendGameSample(target);
+        return true;
+      }
+      if (event.type === 'gameButton') {
+        if (!Number.isInteger(event.button) || event.button < 0 || event.button > 4) return false;
+        flushWheel(true);
+        sendGameSample(channel, event);
+        return true;
+      }
+      settleGame();
+      if (event.type === 'wheel') event = { ...event, x: undefined, y: undefined };
+    } else if (event.type === 'gameMove' || event.type === 'gameButton') return false;
     if (event.type === 'pointer' && event.action === 'move') {
       const target = moveChannel(event);
       if (target.readyState !== 'open') return false;
       if (pendingWheel) flushWheel(true);
-      if (event.buttons) {
-        const now = performance.now();
-        if (lastDragArrivalTime > -Infinity) {
-          const dt = Math.min(50, Math.max(0, now - lastDragArrivalTime));
-          const alpha = dt < dragArrivalEmaMs ? 0.5 : 0.25;
-          dragArrivalEmaMs = dragArrivalEmaMs * (1 - alpha) + dt * alpha;
-        }
-        lastDragArrivalTime = now;
-      }
       if (pendingMove && pendingMove.buttons && (pendingMove.buttons !== event.buttons || pendingMove.modifiers !== event.modifiers)) {
         flushMove(true);
       }
@@ -536,8 +587,6 @@ export function inputSender(channel, mouseChannel) {
       flushOrClearMove();
       if (event.action === 'down') {
         lastDragMoveTime = -Infinity;
-        lastDragArrivalTime = -Infinity;
-        dragArrivalEmaMs = 12.0;
       }
       flushWheel(true);
       sendButton(event);

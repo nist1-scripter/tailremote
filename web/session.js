@@ -532,7 +532,10 @@ export function initSession({
         if (current !== session) return;
         lastConnState = pc.connectionState || 'none';
         lastIceState = pc.iceConnectionState || lastIceState;
-        if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') ov()?.resetHud();
+        if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+          getInput().releaseAll();
+          ov()?.resetHud();
+        }
         if (pc.connectionState === 'connected') {
           clearAutoReconnect(true);
           if (!video.srcObject && stream.getVideoTracks().length > 0) video.srcObject = stream;
