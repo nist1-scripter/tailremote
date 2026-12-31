@@ -108,6 +108,7 @@ private:
     std::atomic<uint64_t> connectedAtMs_{0};
     std::atomic<uint64_t> lastKeyframeReqMs_{0};
     std::atomic<uint64_t> lastSasReqMs_{0};
+    uint64_t lastInputProbeMs_ = 0; // Only accessed on the transport I/O thread.
     std::atomic<uint64_t> peerEventCount_{0};
     bool timerPeriodActive_ = false;
     int maxBitrateLimit_ = 25000000;

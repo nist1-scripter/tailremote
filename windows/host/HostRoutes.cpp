@@ -287,6 +287,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
             payload.set("deviceId", devId);
         }
         payload.set("name", deviceName())
+               .set("gameInput", uint64_t{1})
                .set("platform", "windows")
                .set("deviceType", deviceType())
                .set("url", netAuthority.empty() ? std::string() : "https://" + netAuthority)

@@ -247,6 +247,8 @@ void Input::receiveBinary(const uint8_t* data, size_t len) {
     const uint8_t tag = data[0];
     std::lock_guard lock(mutex_);
     if (closed_) return;
+    // Ignore late absolute pointer events while the viewer owns pointer lock.
+    if (game_.epoch && (tag <= 0x03 || tag == 0x08 || tag == 0x09)) return;
     if (!sink_ && syncDesktop()) {
         stylus_.notifyDesktopChanged();
     }
@@ -297,7 +299,7 @@ void Input::receiveBinary(const uint8_t* data, size_t len) {
         const float dyRaw = readLEFloat(data + 11);
         if (!std::isfinite(dxRaw) || !std::isfinite(dyRaw)) return;
         stylus_.leaveProximity();
-        if (flags & 0x02u) {
+        if (!game_.epoch && (flags & 0x02u)) {
             mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                 normCoord(static_cast<double>(xRaw) / 65535.0, bounds_.left, bounds_.right, SM_XVIRTUALSCREEN, SM_CXVIRTUALSCREEN),
                 normCoord(static_cast<double>(yRaw) / 65535.0, bounds_.top, bounds_.bottom, SM_YVIRTUALSCREEN, SM_CYVIRTUALSCREEN));
@@ -355,11 +357,44 @@ void Input::receiveBinary(const uint8_t* data, size_t len) {
     case 0x09:
         stylus_.handle(data, len, bounds_);
         break;
+    case 0x0a: { // Reliable game mode transition.
+        if (len != 6 || data[1] > 1) return;
+        const uint32_t epoch = readLE32(data + 2);
+        if (!epoch || (!data[1] && epoch != game_.epoch)) return;
+        releaseLocked();
+        if (data[1]) game_.epoch = epoch;
+        break;
+    }
+    case 0x0b: // Unordered cumulative motion.
+    case 0x0c: { // Reliable button with a motion snapshot.
+        const bool click = tag == 0x0c;
+        if (!game_.epoch || len != (click ? 19u : 17u) || readLE32(data + 1) != game_.epoch) return;
+        if (click && (data[17] >= kMouseButtonCount || data[18] > 1)) return;
+        const uint32_t seq = readLE32(data + 5);
+        if (static_cast<int32_t>(seq - game_.seq) > 0) {
+            const uint32_t x = readLE32(data + 9);
+            const uint32_t y = readLE32(data + 13);
+            // Subtract modulo 2^32. Consume even clipped totals to avoid replaying a jump.
+            const auto delta = [](uint32_t next, uint32_t prev) {
+                return std::clamp<int32_t>(static_cast<int32_t>(next - prev), -32767, 32767);
+            };
+            const LONG dx = delta(x, game_.x);
+            const LONG dy = delta(y, game_.y);
+            game_.seq = seq;
+            game_.x = x;
+            game_.y = y;
+            if (dx || dy) mouse(MOUSEEVENTF_MOVE, dx, dy);
+        }
+        // A newer mouse sample can overtake a reliable button transition.
+        if (click) mouseButton(data[17], data[18] != 0);
+        break;
+    }
     default:
         break;
     }
 }
 void Input::releaseLocked() {
+    game_ = {};
     stylus_.release();
     for (unsigned w = 0; w < 4; ++w) {
         uint64_t bits = keys_[w];

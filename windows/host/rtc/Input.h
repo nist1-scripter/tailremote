@@ -43,6 +43,12 @@ private:
     uint8_t buttons_ = 0;
     uint32_t lastPointerSeq_ = 0;
     bool hasPointerSeq_ = false;
+    struct {
+        uint32_t epoch = 0;
+        uint32_t seq = 0;
+        uint32_t x = 0;
+        uint32_t y = 0;
+    } game_;
     bool closed_ = false;
     double wheelX_ = 0.0;
     double wheelY_ = 0.0;

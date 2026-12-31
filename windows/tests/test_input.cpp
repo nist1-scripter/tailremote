@@ -329,6 +329,103 @@ void testMouseButtonsAndXButtons() {
     CHECK(sink.events[1].mi.dwFlags == MOUSEEVENTF_XUP && sink.events[1].mi.mouseData == XBUTTON2);
 }
 
+void testGameInput() {
+    RecordedSink sink;
+    Input input(RECT{0, 0, 1920, 1080}, &RecordedSink::callback, &sink);
+    auto mode = [&](uint8_t enabled, uint8_t epoch) {
+        const uint8_t frame[] = {0x0a, enabled, epoch, 0, 0, 0};
+        input.receiveBinary(frame, sizeof(frame));
+    };
+    auto sample = [&](uint32_t seq, int32_t x, int32_t y, int button = -1, uint8_t down = 0,
+                      uint8_t epoch = 1, size_t truncate = 0) {
+        uint8_t frame[19]{};
+        frame[0] = button < 0 ? 0x0b : 0x0c;
+        frame[1] = epoch;
+        std::memcpy(frame + 5, &seq, 4);
+        std::memcpy(frame + 9, &x, 4);
+        std::memcpy(frame + 13, &y, 4);
+        frame[17] = static_cast<uint8_t>(button);
+        frame[18] = down;
+        input.receiveBinary(frame, (button < 0 ? 17u : 19u) - truncate);
+    };
+    auto expectMove = [&](LONG x, LONG y) {
+        CHECK(sink.events.size() == 1);
+        const auto& ev = sink.events.front();
+        CHECK(ev.type == INPUT_MOUSE && ev.mi.dwFlags == MOUSEEVENTF_MOVE);
+        CHECK(ev.mi.dx == x && ev.mi.dy == y);
+        sink.clear();
+    };
+
+    mode(1, 0);
+    mode(2, 1);
+    sample(1, 12, 15);
+    CHECK(sink.events.empty());
+    sendBinKey(input, true, "KeyW");
+    mode(1, 1);
+    CHECK(sink.events.size() == 2 && (sink.events.back().ki.dwFlags & KEYEVENTF_KEYUP));
+    sink.clear();
+    sample(1, 4, -2);
+    expectMove(4, -2);
+    sample(3, 14, -7); // Packet 2 lost.
+    expectMove(10, -5);
+    sample(2, 8, -4);
+    sample(3, 14, -7);
+    sample(4, 14, -7);
+    sample(5, 20, 30, 5, 1);
+    sample(5, 20, 30, 0, 2);
+    sample(5, 20, 30, 0, 1, 1, 1);
+    sample(5, 20, 30, -1, 0, 1, 1);
+    sample(5, 20, 30, 0, 1, 2);
+    mode(0, 2);
+    const uint8_t move[10] = {1};
+    input.receiveBinary(move, sizeof(move));
+    auto click = makeBinaryMouseButton(true, 0);
+    input.receiveBinary(click.data(), click.size());
+    CHECK(sink.events.empty());
+    uint8_t wheel[15] = {4, 0, 2};
+    const float amount = 120.0f;
+    std::memcpy(wheel + 11, &amount, 4);
+    input.receiveBinary(wheel, sizeof(wheel));
+    CHECK(sink.events.size() == 1 && sink.events[0].mi.dwFlags == MOUSEEVENTF_WHEEL);
+    sink.clear();
+
+    sample(5, 17, -6, 0, 1); // Click recovers a missing move.
+    sample(2, 8, -4, 0, 0); // An older snapshot must still release.
+    CHECK(sink.events.size() == 3);
+    CHECK(sink.events[0].mi.dwFlags == MOUSEEVENTF_MOVE && sink.events[0].mi.dx == 3);
+    CHECK(sink.events[1].mi.dwFlags == MOUSEEVENTF_LEFTDOWN);
+    CHECK(sink.events[2].mi.dwFlags == MOUSEEVENTF_LEFTUP);
+    sink.clear();
+    sendBinKey(input, true, "KeyW");
+    sample(5, 17, -6, 2, 1);
+    mode(0, 1);
+    CHECK(sink.events.size() == 4 && (sink.events[2].ki.dwFlags & KEYEVENTF_KEYUP));
+    CHECK(sink.events[3].mi.dwFlags == MOUSEEVENTF_RIGHTUP);
+    sink.clear();
+    sample(6, 30, 8);
+    input.receiveBinary(move, sizeof(move));
+    CHECK(sink.events.size() == 1 && (sink.events[0].mi.dwFlags & MOUSEEVENTF_ABSOLUTE));
+    sink.clear();
+
+    mode(1, 2);
+    sample(7, 99, 99);
+    sample(0x7fffffffu, INT32_MAX, INT32_MIN, -1, 0, 2);
+    expectMove(32767, -32767);
+    sample(0xfffffffeu, INT32_MIN, INT32_MAX, -1, 0, 2);
+    expectMove(1, -1);
+    sample(1, INT32_MIN + 3, INT32_MAX - 2, -1, 0, 2);
+    expectMove(3, -2);
+    input.release();
+    sample(2, 1, 2, 0, 1, 2);
+    CHECK(sink.events.empty());
+    mode(1, 3);
+    sample(0, 0, 0, 0, 1, 3);
+    input.close();
+    mode(1, 4);
+    sample(1, 2, 3, 0, 1, 4);
+    CHECK(sink.events.size() == 2 && sink.events.back().mi.dwFlags == MOUSEEVENTF_LEFTUP);
+}
+
 struct ScopedKeyboardLayout {
     HKL hkl = nullptr;
     bool loadedByUs = false;
@@ -774,6 +871,7 @@ int main(int argc, char** argv) {
     testScanCodeMapping();
     testHeldKeysRepeatReleaseAndMalformed();
     testMouseButtonsAndXButtons();
+    testGameInput();
     testLayoutTranslationMatrix();
     testFractionalWheelAndClose();
     testBinaryText();
